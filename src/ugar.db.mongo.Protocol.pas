@@ -25,6 +25,7 @@ type
   private const
     OP_QUERY = 2004;
     OP_GET_MORE = 2005;
+    OP_MSG = 2013;
     RECV_BUFFER_SIZE = 32768;
     EMPTY_DOCUMENT: array [0 .. 4] of Byte = (5, 0, 0, 0, 0);
   private
@@ -46,6 +47,7 @@ type
     function TryGetReply(const ARequestId: Integer; out AReply: IUgarMongoReply): Boolean; inline;
     function LastPartialReply(const ARequestId: Integer; out ALastRecv: TDateTime): Boolean;
     function OpReplyValid(out AIndex: Integer): Boolean;
+    function OpMsgReplyValid(out AIndex: Integer): Boolean;
     function OpReplyMsgHeader(out AMsgHeader): Boolean;
   private
     { Connection }
@@ -73,6 +75,10 @@ type
       const AFullCollectionName: UTF8String;
       const ANumberToReturn: Integer;
       const ACursorId: Int64): IUgarMongoReply;
+
+    { OP_MSG: required for commands in MongoDB 6.0+.
+      ACommand must be a BSON document that already contains the "$db" field. }
+    function OpMsg(const ACommand: TBytes): IUgarMongoReply;
   end;
 
 implementation
@@ -282,6 +288,62 @@ begin
   TMonitor.Exit(Self);
 end;
 
+function TUgarMongoProtocol.OpMsgReplyValid(out AIndex: Integer): Boolean;
+{ OP_MSG reply: TMsgHeader(16) + flagBits(4) + kind(1) + BSON(>=5) = 26 bytes minimum.
+  Valid when the receive buffer contains the full message (Header.MessageLength bytes). }
+var
+  Header: PMsgHeader;
+begin
+  AIndex := 0;
+  if FRecvSize < 26 then
+  begin
+    Result := False;
+    Exit;
+  end;
+  Header := @FRecvBuffer[0];
+  if Header.OpCode <> OP_MSG then
+  begin
+    Result := False;
+    Exit;
+  end;
+  Result := FRecvSize >= Header.MessageLength;
+  if Result then
+    AIndex := Header.MessageLength;
+end;
+
+function TUgarMongoProtocol.OpMsg(const ACommand: TBytes): IUgarMongoReply;
+{ https://docs.mongodb.com/manual/reference/mongodb-wire-protocol/#op-msg
+  Structure: TMsgHeader + flagBits(Int32=0) + kind(Byte=0, body section) + BSON command.
+  ACommand must include the "$db" field so MongoDB knows the target database. }
+var
+  Header: TMsgHeader;
+  Data: TgoByteBuffer;
+  FlagBits: Int32;
+  Kind: Byte;
+begin
+  FlagBits := 0;
+  Kind := 0; { Body section }
+  Header.MessageLength := SizeOf(TMsgHeader) + SizeOf(Int32) + SizeOf(Byte) + Length(ACommand);
+  Header.RequestID := AtomicIncrement(FNextRequestId);
+  Header.ResponseTo := 0;
+  Header.OpCode := OP_MSG;
+
+  Data := TgoByteBuffer.Create(Header.MessageLength);
+  try
+    Data.AppendBuffer(Header, SizeOf(TMsgHeader));
+    Data.AppendBuffer(FlagBits, SizeOf(Int32));
+    Data.AppendBuffer(Kind, SizeOf(Byte));
+    Data.Append(ACommand);
+
+    TMonitor.Enter(Self);
+    Send(Data.ToBytes);
+  finally
+    Data.Free;
+  end;
+  Result := WaitForReply(Header.RequestID);
+  TMonitor.Exit(Self);
+end;
+
 function TUgarMongoProtocol.OpReplyMsgHeader(out AMsgHeader): Boolean;
 begin
   Result := (FRecvSize >= SizeOf(TMsgHeader));
@@ -375,10 +437,28 @@ begin
     { Is there one or more valid replies pending? }
     while True do
     begin
-      if OpReplyValid(Index) then
-      begin
-        MongoReply := TUgarMongoReply.Create(FRecvBuffer, FRecvSize);
+      MongoReply := nil;
+      Index := 0;
 
+      { Need at least the message header to determine reply type }
+      if not OpReplyMsgHeader(MsgHeader) then
+        Break;
+
+      if MsgHeader.OpCode = 1 then
+      begin
+        { OP_REPLY (opCode=1): legacy format used by queries in MongoDB < 6.0 }
+        if OpReplyValid(Index) then
+          MongoReply := TUgarMongoReply.Create(FRecvBuffer, FRecvSize);
+      end
+      else if MsgHeader.OpCode = OP_MSG then
+      begin
+        { OP_MSG (opCode=2013): required for commands in MongoDB 6.0+ }
+        if OpMsgReplyValid(Index) then
+          MongoReply := TUgarMongoMsgReply.Create(FRecvBuffer, Index);
+      end;
+
+      if MongoReply <> nil then
+      begin
         FRepliesLock.Acquire;
         try
           { Remove the partial reply timestamp }
@@ -399,14 +479,11 @@ begin
       else
       begin
         { Update the partial reply timestamp }
-        if OpReplyMsgHeader(MsgHeader) then
-        begin
-          FRepliesLock.Acquire;
-          try
-            FPartialReplies.AddOrSetValue(MsgHeader.ResponseTo, Now);
-          finally
-            FRepliesLock.Release;
-          end;
+        FRepliesLock.Acquire;
+        try
+          FPartialReplies.AddOrSetValue(MsgHeader.ResponseTo, Now);
+        finally
+          FRepliesLock.Release;
         end;
         Break;
       end;

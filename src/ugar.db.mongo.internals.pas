@@ -224,8 +224,13 @@ end;
 function TUgarDatabase.RunCommand(const ACommand: TUgarBsonDocument): IUgarCursor;
 var
   Reply: IUgarMongoReply;
+  LCmd: TUgarBsonDocument;
 begin
-  Reply := FProtocol.OpQuery(FFullCommandCollectionName, [], 0, -1, ACommand.ToBson, nil);
+  { OP_MSG (MongoDB 6.0+) requires the "$db" field in the command document.
+    OP_QUERY to $cmd was removed in MongoDB 6.0. }
+  LCmd := ACommand;
+  LCmd.Add('$db', FName);
+  Reply := FProtocol.OpMsg(LCmd.ToBson);
   HandleCommandReply(Reply);
   Result := TUgarCursor.Create(FProtocol, UTF8String(FName), Reply.Documents, Reply.CursorId);
 end;
