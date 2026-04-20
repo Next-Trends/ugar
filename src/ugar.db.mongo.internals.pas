@@ -80,6 +80,7 @@ type
     FName: String;
     FFullName: UTF8String;
     FFullCommandCollectionName: UTF8String;
+    FDatabaseName: String;
   private
     procedure AddWriteConcern(const AWriter: IUgarBsonWriter);
     function InsertMany(const ADocuments: PUgarBsonDocument; const ACount: Integer; const AOrdered: Boolean)
@@ -163,8 +164,9 @@ begin
   Writer := TUgarBsonWriter.Create;
   Writer.WriteStartDocument;
   Writer.WriteString('drop', AName);
+  Writer.WriteString('$db', FName);
   Writer.WriteEndDocument;
-  Reply := FProtocol.OpQuery(FFullCommandCollectionName, [], 0, -1, Writer.ToBson, nil);
+  Reply := FProtocol.OpMsg(Writer.ToBson);
   HandleCommandReply(Reply, TUgarErrorCode.NamespaceNotFound);
 end;
 
@@ -201,8 +203,9 @@ begin
   LWriter := TUgarBsonWriter.Create;
   LWriter.WriteStartDocument;
   LWriter.WriteInt32('listCollections', 1);
+  LWriter.WriteString('$db', FName);
   LWriter.WriteEndDocument;
-  LReply := FProtocol.OpQuery(FFullCommandCollectionName, [], 0, -1, LWriter.ToBson, nil);
+  LReply := FProtocol.OpMsg(LWriter.ToBson);
   HandleCommandReply(LReply);
   if (LReply.Documents = nil) then
     Exit(nil);
@@ -226,8 +229,6 @@ var
   Reply: IUgarMongoReply;
   LCmd: TUgarBsonDocument;
 begin
-  { OP_MSG (MongoDB 6.0+) requires the "$db" field in the command document.
-    OP_QUERY to $cmd was removed in MongoDB 6.0. }
   LCmd := ACommand;
   LCmd.Add('$db', FName);
   Reply := FProtocol.OpMsg(LCmd.ToBson);
@@ -282,9 +283,10 @@ begin
   Writer.WriteString('count', FName);
   Writer.WriteName('query');
   Writer.WriteRawBsonDocument(AFilter.ToBson);
+  Writer.WriteString('$db', FDatabaseName);
   Writer.WriteEndDocument;
 
-  Reply := FProtocol.OpQuery(FFullCommandCollectionName, [], 0, -1, Writer.ToBson, nil);
+  Reply := FProtocol.OpMsg(Writer.ToBson);
   Result := HandleCommandReply(Reply);
 end;
 
@@ -302,6 +304,7 @@ begin
   FName := AName;
   FFullName := UTF8String(ADatabase.Name + '.' + AName);
   FFullCommandCollectionName := ADatabase.FullCommandCollectionName;
+  FDatabaseName := ADatabase.Name;
   FProtocol := ADatabase.Protocol;
   Assert(FProtocol <> nil);
 end;
@@ -325,9 +328,10 @@ begin
   Writer.WriteEndArray;
 
   AddWriteConcern(Writer);
+  Writer.WriteString('$db', FDatabaseName);
   Writer.WriteEndDocument;
 
-  Reply := FProtocol.OpQuery(FFullCommandCollectionName, [], 0, -1, Writer.ToBson, nil);
+  Reply := FProtocol.OpMsg(Writer.ToBson);
   Result := HandleCommandReply(Reply);
 end;
 
@@ -461,9 +465,10 @@ begin
 
     AddWriteConcern(LWriter);
 
+    LWriter.WriteString('$db', FDatabaseName);
     LWriter.WriteEndDocument;
 
-    LReply := FProtocol.OpQuery(FFullCommandCollectionName, [], 0, -1, LWriter.ToBson, nil);
+    LReply := FProtocol.OpMsg(LWriter.ToBson);
     Inc(Result, HandleCommandReply(LReply));
   end;
   Assert(LIndex = ACount);
@@ -492,9 +497,10 @@ begin
 
   AddWriteConcern(Writer);
 
+  Writer.WriteString('$db', FDatabaseName);
   Writer.WriteEndDocument;
 
-  Reply := FProtocol.OpQuery(FFullCommandCollectionName, [], 0, -1, Writer.ToBson, nil);
+  Reply := FProtocol.OpMsg(Writer.ToBson);
   Result := (HandleCommandReply(Reply) = 1);
 end;
 
@@ -598,9 +604,10 @@ begin
 
   AddWriteConcern(Writer);
 
+  Writer.WriteString('$db', FDatabaseName);
   Writer.WriteEndDocument;
 
-  Reply := FProtocol.OpQuery(FFullCommandCollectionName, [], 0, -1, Writer.ToBson, nil);
+  Reply := FProtocol.OpMsg(Writer.ToBson);
   Result := HandleCommandReply(Reply);
 end;
 

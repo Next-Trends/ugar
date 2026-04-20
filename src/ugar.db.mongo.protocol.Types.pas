@@ -35,7 +35,7 @@ type
   end;
 
   PMsgHeader = ^TMsgHeader;
-                                            
+
 type
   TOpReplyHeader = packed record
     Header: TMsgHeader;
